@@ -12,6 +12,7 @@ import shlex
 import socket
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -763,16 +764,16 @@ class Config:
     def validate_web(self) -> None:
         """Validate the public dashboard origins and normalize allowed clients."""
         origin = self.web.external_origin
-        if origin != "" and not _is_exact_origin(origin, ("https",)):
+        if origin != "" and not _is_exact_origin(origin, legacy=True):
             raise ValueError("web.external_origin must be an exact HTTPS origin, e.g. https://dashboard.example")
 
         origins = self.web.external_origins
         if not isinstance(origins, list) or any(not isinstance(entry, str) for entry in origins):
             raise ValueError("web.external_origins must be a list of exact origins")
-        for entry in origins:
-            if not _is_exact_origin(entry, ("http", "https")):
+        for index, entry in enumerate(origins):
+            if not _is_exact_origin(entry):
                 raise ValueError(
-                    f"web.external_origins entry {entry!r} must be an exact HTTP(S) origin, "
+                    f"web.external_origins[{index}] must be an exact HTTP(S) origin, "
                     "e.g. http://192.0.2.10:8088 or https://dashboard.example"
                 )
         self.web.external_origins = list(dict.fromkeys(origins))
@@ -1334,14 +1335,19 @@ def _as_bool(val: str) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _is_exact_origin(origin: str, schemes: tuple[str, ...]) -> bool:
-    """True if ``origin`` is the canonical scheme://host[:port] a browser sends, with no wildcard."""
+def _is_exact_origin(origin: str, *, legacy: bool = False) -> bool:
+    """Keep the original HTTPS-only rules for web.external_origin."""
     try:
         url = URL(origin)
-        return (
-            url.scheme in schemes and str(url.origin()) == origin
-            and "*" not in origin and not any(c.isspace() for c in origin)
-        )
+        if str(url.origin()) != origin or "*" in origin or any(c.isspace() for c in origin):
+            return False
+        if legacy:
+            return url.scheme == "https"
+        # Browsers parse hosts ending in a number as IPv4 and expand shorthand that yarl preserves.
+        host = url.raw_host or ""
+        if re.search(r"(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)\.?$", host):
+            IPv4Address(host)
+        return url.scheme in ("http", "https")
     except (TypeError, ValueError):
         return False
 
@@ -1466,6 +1472,11 @@ _UNRAID_DROPDOWN_ENV = {"VISION_PROVIDER", "ACCEL_PROVIDER", "ACCEL_FFMPEG_HWACC
 
 
 def _format_override_value(attr: str, value: Any) -> str:
+    # An override can replace an unvalidated YAML list containing a full URL with credentials.
+    if attr == "external_origins" and (
+        not isinstance(value, list) or not all(_is_exact_origin(entry) for entry in value)
+    ):
+        return "***"
     if (
         attr in {"api_key", "password", "token", "postgres_admin_url", "webhook_url"}
         or (attr.endswith(("_api_key", "_password", "_token")) and attr != "sync_postgres_password")

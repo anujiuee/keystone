@@ -564,10 +564,25 @@ def test_dashboard_external_origins(tmp_path, monkeypatch) -> None:
         "https://user@dashboard.example",
         "dashboard.example",
         "https://dashboard.example:443",
+        "http://192.522:8088",
+        "https://192.0.02.10",
+        "http://0xc000020a",
+        "http://192.0.2.10.",
     ):
         monkeypatch.setenv("KEYSTONE_WEB_EXTERNAL_ORIGINS", f"https://ok.example,{origin}")
         with pytest.raises(ValueError, match=r"web\.external_origins"):
             load_config(path)
+
+
+def test_dashboard_ipv4_validation_is_limited_to_the_new_list(tmp_path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "web:\n  external_origin: https://192.522\n"
+        "  external_origins: ['http://192.0.2.10:8088', 'https://[2001:db8::1]', 'https://ha2.example']\n"
+    )
+    web = load_config(path, use_env=False).web
+    assert web.external_origin == "https://192.522"
+    assert web.external_origins == ["http://192.0.2.10:8088", "https://[2001:db8::1]", "https://ha2.example"]
 
 
 def test_dashboard_external_origins_default_is_empty(tmp_path) -> None:
