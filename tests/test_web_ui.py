@@ -538,6 +538,44 @@ def test_dashboard_external_origin(tmp_path, monkeypatch) -> None:
             load_config(path)
 
 
+def test_dashboard_external_origins(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "web:\n  external_origin: https://dashboard.example\n"
+        "  external_origins: [http://192.0.2.10:8088, https://ha.example:8443]\n"
+    )
+    web = load_config(path, use_env=False).web
+    assert web.external_origin == "https://dashboard.example"
+    assert web.external_origins == ["http://192.0.2.10:8088", "https://ha.example:8443"]
+    monkeypatch.setenv("KEYSTONE_WEB_EXTERNAL_ORIGINS", " http://192.0.2.11:8088, https://ha.example ,")
+    assert load_config(path).web.external_origins == ["http://192.0.2.11:8088", "https://ha.example"]
+    path.write_text("web:\n  external_origins: https://dashboard.example\n")
+    monkeypatch.delenv("KEYSTONE_WEB_EXTERNAL_ORIGINS")
+    with pytest.raises(ValueError, match=r"web\.external_origins must be a list"):
+        load_config(path)
+    path.write_text("web:\n  external_origins: [https://a.example, https://a.example]\n")
+    assert load_config(path).web.external_origins == ["https://a.example"]
+    for origin in (
+        "null",
+        "https://*.example",
+        "ftp://dashboard.example",
+        "https://dashboard.example/path",
+        "https://dashboard.example/",
+        "https://user@dashboard.example",
+        "dashboard.example",
+        "https://dashboard.example:443",
+    ):
+        monkeypatch.setenv("KEYSTONE_WEB_EXTERNAL_ORIGINS", f"https://ok.example,{origin}")
+        with pytest.raises(ValueError, match=r"web\.external_origins"):
+            load_config(path)
+
+
+def test_dashboard_external_origins_default_is_empty(tmp_path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("web:\n  enabled: true\n")
+    assert load_config(path, use_env=False).web.external_origins == []
+
+
 def test_dashboard_allowed_clients_env(tmp_path, monkeypatch) -> None:
     path = tmp_path / "config.yaml"
     path.write_text("web:\n  allowed_clients: [192.0.2.9]\n")

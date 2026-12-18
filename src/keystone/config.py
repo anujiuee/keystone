@@ -502,6 +502,7 @@ class WebConfig:
     port: int = 8088
     allowed_clients: list[str] = field(default_factory=list)  # Empty allows any client
     external_origin: str = ""
+    external_origins: list[str] = field(default_factory=list)
 
 
 MIN_ANALYZE_WIDTH = 320
@@ -760,18 +761,21 @@ class Config:
                 raise ValueError(f"cameras.{key}.substream_discovery must be a boolean")
 
     def validate_web(self) -> None:
-        """Validate the public dashboard origin and normalize allowed clients."""
+        """Validate the public dashboard origins and normalize allowed clients."""
         origin = self.web.external_origin
-        if origin != "":
-            try:
-                url = URL(origin)
-                if (
-                    url.scheme != "https" or str(url.origin()) != origin
-                    or "*" in origin or any(c.isspace() for c in origin)
-                ):
-                    raise ValueError
-            except (TypeError, ValueError) as exc:
-                raise ValueError("web.external_origin must be an exact HTTPS origin, e.g. https://dashboard.example") from exc
+        if origin != "" and not _is_exact_origin(origin, ("https",)):
+            raise ValueError("web.external_origin must be an exact HTTPS origin, e.g. https://dashboard.example")
+
+        origins = self.web.external_origins
+        if not isinstance(origins, list) or any(not isinstance(entry, str) for entry in origins):
+            raise ValueError("web.external_origins must be a list of exact origins")
+        for entry in origins:
+            if not _is_exact_origin(entry, ("http", "https")):
+                raise ValueError(
+                    f"web.external_origins entry {entry!r} must be an exact HTTP(S) origin, "
+                    "e.g. http://192.0.2.10:8088 or https://dashboard.example"
+                )
+        self.web.external_origins = list(dict.fromkeys(origins))
 
         try:
             self.web.allowed_clients = normalize_trusted_peers(self.web.allowed_clients)
@@ -1330,6 +1334,18 @@ def _as_bool(val: str) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _is_exact_origin(origin: str, schemes: tuple[str, ...]) -> bool:
+    """True if ``origin`` is the canonical scheme://host[:port] a browser sends, with no wildcard."""
+    try:
+        url = URL(origin)
+        return (
+            url.scheme in schemes and str(url.origin()) == origin
+            and "*" not in origin and not any(c.isspace() for c in origin)
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 def _as_str_list(val: str) -> list[str]:
     text = val.strip()
     if not text:
@@ -1745,6 +1761,7 @@ def load_config(
         ("WEB_PORT", cfg.web, "port", int),
         ("WEB_ALLOWED_CLIENTS", cfg.web, "allowed_clients", str),
         ("WEB_EXTERNAL_ORIGIN", cfg.web, "external_origin", str),
+        ("WEB_EXTERNAL_ORIGINS", cfg.web, "external_origins", _as_str_list),
     ]
     # Dotted paths of every nested section, so an option such as search.translation.enabled
     # can be reported; a top-level-only map raised KeyError for those at startup.
