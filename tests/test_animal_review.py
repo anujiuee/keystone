@@ -1,4 +1,6 @@
 import json
+import struct
+import zlib
 from io import BytesIO
 from unittest.mock import Mock
 
@@ -125,6 +127,45 @@ async def test_animal_review_origin(shadow, proxied):
             assert await post("http://dashboard.example", **review) == 403
         else:
             assert await post("https://dashboard.example", **review, **{"X-Forwarded-Proto": "https"}) == 403
+
+
+def _oversized_png() -> bytes:
+    """A valid PNG whose header claims 20000x20000 px, past Pillow's decompression-bomb limit.
+
+    Pillow raises DecompressionBombError (an Exception, not a ValueError) from Image.open()
+    for this header, before any pixel data is read.
+    """
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", 20000, 20000, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_upload_rejects_decompression_bomb_header(shadow):
+    with pytest.raises(ValueError, match="Image too large"):
+        shadow.upload("any-animal", _oversized_png())
+
+
+async def test_oversized_image_header_returns_400(shadow):
+    app = create_status_app(dict, list, animal_shadow=shadow)
+    async with TestClient(TestServer(app)) as client:
+        created = await client.post(
+            "/api/animals",
+            headers={"X-Keystone-Review": "1"},
+            json={"action": "create", "name": "Maple", "species": "cat"},
+        )
+        key = (await created.json())["animals"][0]["id"]
+        response = await client.post(
+            f"/api/animals/{key}/photo", headers={"X-Keystone-Review": "1"}, data=_oversized_png()
+        )
+        assert response.status == 400
 
 
 async def test_network_allowlist_applies_to_animals(shadow):
